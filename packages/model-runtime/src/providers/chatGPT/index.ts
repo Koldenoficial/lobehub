@@ -2,6 +2,7 @@ import { CURRENT_VERSION } from '@lobechat/const';
 import { ModelProvider } from 'model-bank';
 import OpenAI from 'openai';
 
+import { convertOneOfToAnyOf } from '../../core/contextBuilders/normalizeToolSchema';
 import { createOpenAICompatibleRuntime } from '../../core/openaiCompatible';
 import { params as openAIParams } from '../openai';
 import { isToolAnchoringGPTModel } from '../openai/modelId';
@@ -20,6 +21,36 @@ interface ChatGPTAdditionalToolsInput {
   tools: OpenAI.Responses.Tool[];
   type: 'additional_tools';
 }
+
+/**
+ * The Codex backend rejects any function tool whose parameter schema contains
+ * `oneOf` (`invalid_json_schema: oneOf constraints are not supported`), which
+ * fails the whole turn. Built-in tools (documents, calculator, dashboard, ...)
+ * and MCP tools use `oneOf` for type unions, so rewrite it to the accepted
+ * `anyOf` wherever tools travel: the top-level `tools` field and the
+ * `additional_tools` input items used by tool anchoring and Responses Lite.
+ */
+const rewriteToolsOneOf = <T>(tools: T): T => {
+  if (!Array.isArray(tools)) return tools;
+
+  return tools.map((tool) =>
+    tool?.type === 'function' && tool.parameters
+      ? { ...tool, parameters: convertOneOfToAnyOf(tool.parameters) }
+      : tool,
+  ) as T;
+};
+
+const rewritePayloadToolsOneOf = <T extends { input?: unknown; tools?: unknown }>(
+  payload: T,
+): T => ({
+  ...payload,
+  ...(Array.isArray(payload.input) && {
+    input: payload.input.map((item) =>
+      item?.type === 'additional_tools' ? { ...item, tools: rewriteToolsOneOf(item.tools) } : item,
+    ),
+  }),
+  ...(payload.tools !== undefined && { tools: rewriteToolsOneOf(payload.tools) }),
+});
 
 const isResponsesLiteModel = (model: string | undefined) =>
   !!model && CHATGPT_RESPONSES_LITE_MODEL_IDS.has(model);
@@ -81,7 +112,8 @@ export const LobeChatGPTAI = createOpenAICompatibleRuntime<ChatGPTClientOptions>
       };
     },
     prepareRequest: (payload) => {
-      const { safety_identifier: _safetyIdentifier, ...subscriptionPayload } = payload;
+      const { safety_identifier: _safetyIdentifier, ...subscriptionPayload } =
+        rewritePayloadToolsOneOf(payload);
 
       // Final capability gate for `reasoning.mode`: strip the field for models
       // the Codex backend rejects it on (see supportsReasoningMode). This runs

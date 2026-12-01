@@ -92,6 +92,75 @@ export const normalizeToolJsonSchema = (schema: any): any => {
   return normalized;
 };
 
+/** Keywords whose value maps arbitrary names (not keywords) to sub-schemas. */
+const SCHEMA_MAP_KEYWORDS = [
+  'properties',
+  'patternProperties',
+  'definitions',
+  '$defs',
+  'dependentSchemas',
+];
+
+/** Keywords whose value is literal data, never a sub-schema. */
+const SCHEMA_DATA_KEYWORDS = new Set(['const', 'default', 'enum', 'examples']);
+
+/**
+ * Rewrite every `oneOf` in a JSON Schema into `anyOf`.
+ *
+ * The ChatGPT Codex backend rejects tool parameter schemas that contain
+ * `oneOf` (`invalid_json_schema: oneOf constraints are not supported`) and
+ * fails the whole request. `anyOf` is accepted. Tool schemas use `oneOf` for
+ * unions whose branches cannot both match (`string | number`,
+ * `string | string[]`, operations told apart by a required `action` field), so
+ * `anyOf` accepts the same values. When a node already carries `anyOf`, both
+ * constraints are kept by combining them under `allOf`.
+ *
+ * Property names are never rewritten: a property literally called `oneOf`
+ * stays as it is, and literal data (`enum`, `const`, `default`, `examples`) is
+ * left untouched.
+ */
+export const convertOneOfToAnyOf = (schema: any): any => {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map((item) => convertOneOfToAnyOf(item));
+
+  const result: Record<string, any> = {};
+
+  for (const [key, value] of Object.entries(schema)) {
+    if (SCHEMA_DATA_KEYWORDS.has(key)) {
+      result[key] = value;
+    } else if (
+      SCHEMA_MAP_KEYWORDS.includes(key) &&
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      result[key] = Object.fromEntries(
+        Object.entries(value).map(([name, sub]) => [name, convertOneOfToAnyOf(sub)]),
+      );
+    } else if (key !== 'oneOf') {
+      result[key] = convertOneOfToAnyOf(value);
+    }
+  }
+
+  if (Array.isArray(schema.oneOf)) {
+    const branches = schema.oneOf.map((item: any) => convertOneOfToAnyOf(item));
+
+    if (Array.isArray(result.anyOf)) {
+      const existingAnyOf = result.anyOf;
+      delete result.anyOf;
+      result.allOf = [
+        ...(Array.isArray(result.allOf) ? result.allOf : []),
+        { anyOf: existingAnyOf },
+        { anyOf: branches },
+      ];
+    } else {
+      result.anyOf = branches;
+    }
+  }
+
+  return result;
+};
+
 /**
  * Normalize the parameter JSON Schema of every function tool in a tool list.
  * Non-function tools and tools without parameters are returned untouched.

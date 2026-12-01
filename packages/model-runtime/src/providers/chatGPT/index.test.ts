@@ -357,4 +357,39 @@ describe('LobeChatGPTAI', () => {
       expect(request.reasoning).toMatchObject({ effort: 'high', mode: 'pro' });
     },
   );
+
+  // Regression: the Codex backend rejected the whole turn with
+  // `invalid_json_schema: oneOf constraints are not supported` when any tool
+  // (e.g. the built-in agent-documents or calculator tools) used `oneOf`.
+  it.each([
+    ['gpt-5.5', 'top-level tools'],
+    ['gpt-5.6-sol', 'Responses Lite additional_tools'],
+    ['gpt-6.2-sol', 'anchored additional_tools'],
+  ])('sends no oneOf in tool schemas for %s (%s)', async (model) => {
+    await instance.chat({
+      messages: [{ content: 'Integrate x from 0 to pi', role: 'user' }],
+      model,
+      tools: [
+        {
+          function: {
+            name: 'integrate',
+            parameters: {
+              properties: {
+                lowerBound: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+                upperBound: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+              },
+              type: 'object',
+            },
+          },
+          type: 'function',
+        },
+      ],
+    });
+
+    const request = (instance['client'].responses.create as Mock).mock.calls[0][0];
+    const serialized = JSON.stringify(request);
+
+    expect(serialized).not.toContain('"oneOf"');
+    expect(serialized).toContain('"anyOf":[{"type":"string"},{"type":"number"}]');
+  });
 });

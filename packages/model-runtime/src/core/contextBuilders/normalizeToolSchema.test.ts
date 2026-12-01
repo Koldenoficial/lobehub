@@ -1,7 +1,11 @@
 import type OpenAI from 'openai';
 import { describe, expect, it } from 'vitest';
 
-import { normalizeToolJsonSchema, normalizeToolsParameters } from './normalizeToolSchema';
+import {
+  convertOneOfToAnyOf,
+  normalizeToolJsonSchema,
+  normalizeToolsParameters,
+} from './normalizeToolSchema';
 
 describe('normalizeToolJsonSchema', () => {
   it('collapses a top-level boolean schema to an empty object', () => {
@@ -172,5 +176,88 @@ describe('normalizeToolsParameters', () => {
     ];
 
     expect(normalizeToolsParameters(tools)).toEqual(tools);
+  });
+});
+
+describe('convertOneOfToAnyOf', () => {
+  it('rewrites nested oneOf into anyOf', () => {
+    const schema = {
+      properties: {
+        hunks: {
+          items: {
+            oneOf: [
+              { properties: { action: { const: 'insert' } }, type: 'object' },
+              {
+                properties: {
+                  litexml: {
+                    oneOf: [{ type: 'string' }, { items: { type: 'string' }, type: 'array' }],
+                  },
+                },
+                type: 'object',
+              },
+            ],
+          },
+          type: 'array',
+        },
+      },
+      type: 'object',
+    };
+
+    const result = convertOneOfToAnyOf(schema);
+
+    expect(JSON.stringify(result)).not.toContain('oneOf');
+    expect(result.properties.hunks.items.anyOf[1].properties.litexml).toEqual({
+      anyOf: [{ type: 'string' }, { items: { type: 'string' }, type: 'array' }],
+    });
+  });
+
+  it('rewrites oneOf inside definitions', () => {
+    const result = convertOneOfToAnyOf({
+      $defs: { value: { oneOf: [{ type: 'string' }, { type: 'number' }] } },
+      definitions: { other: { oneOf: [{ type: 'boolean' }] } },
+    });
+
+    expect(result).toEqual({
+      $defs: { value: { anyOf: [{ type: 'string' }, { type: 'number' }] } },
+      definitions: { other: { anyOf: [{ type: 'boolean' }] } },
+    });
+  });
+
+  it('keeps an existing anyOf by combining both under allOf', () => {
+    const result = convertOneOfToAnyOf({
+      anyOf: [{ minLength: 1 }],
+      oneOf: [{ type: 'string' }, { type: 'number' }],
+    });
+
+    expect(result).toEqual({
+      allOf: [{ anyOf: [{ minLength: 1 }] }, { anyOf: [{ type: 'string' }, { type: 'number' }] }],
+    });
+  });
+
+  it('does not rename a property called oneOf or touch literal data', () => {
+    const schema = {
+      properties: {
+        oneOf: { type: 'string' },
+        mode: { default: { oneOf: 1 }, enum: [{ oneOf: 'x' }], type: 'string' },
+      },
+      type: 'object',
+    };
+
+    expect(convertOneOfToAnyOf(schema)).toEqual(schema);
+  });
+
+  it('does not mutate the input schema', () => {
+    const schema = { oneOf: [{ type: 'string' }, { type: 'number' }] };
+    const snapshot = structuredClone(schema);
+
+    convertOneOfToAnyOf(schema);
+
+    expect(schema).toEqual(snapshot);
+  });
+
+  it('returns primitives and schemas without oneOf untouched', () => {
+    expect(convertOneOfToAnyOf(undefined)).toBeUndefined();
+    expect(convertOneOfToAnyOf(true)).toBe(true);
+    expect(convertOneOfToAnyOf({ type: 'string' })).toEqual({ type: 'string' });
   });
 });
